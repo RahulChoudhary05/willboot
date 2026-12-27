@@ -3,7 +3,7 @@
 **It installed. Will it boot?** A command that finds packages which installed without an error but will crash your
 Node.js app. It reads files and never runs them.
 
-> **Status: 0.1.0, not published yet.** The engine and the command line work and are tested. The trial on independent apps
+> **Status: 0.1.0, an early test version.** The engine and the command line work and are tested. The trial on independent apps
 > has not been done. See [what was measured](docs/limits.md).
 
 - [How to use it](packages/cli/README.md)

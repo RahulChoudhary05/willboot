@@ -10,7 +10,7 @@
   "bugs": "https://github.com/RahulChoudhary05/willboot/issues",
   "homepage": "https://github.com/RahulChoudhary05/willboot#readme",
   "engines": { "node": ">=22.12.0" },
-  "bin": { "willboot": "./dist/cli.mjs" },
+  "bin": { "willboot": "dist/cli.mjs" },
   "exports": { "./package.json": "./package.json" },
   "files": ["dist", "schema.json", "README.md", "LICENSE"],
   "scripts": { "build": "tsdown" },
