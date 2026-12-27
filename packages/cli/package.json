@@ -1,0 +1,18 @@
+{
+  "name": "willboot",
+  "version": "0.1.0",
+  "description": "It installed. Will it boot? Finds packages that installed fine but will crash your Node.js app.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Rahul Choudhary",
+  "keywords": ["cannot find module", "node_modules", "dependencies", "preflight", "docker", "ci", "native addon"],
+  "repository": { "type": "git", "url": "git+https://github.com/RahulChoudhary05/willboot.git", "directory": "packages/cli" },
+  "bugs": "https://github.com/RahulChoudhary05/willboot/issues",
+  "homepage": "https://github.com/RahulChoudhary05/willboot#readme",
+  "engines": { "node": ">=22.12.0" },
+  "bin": { "willboot": "./dist/cli.mjs" },
+  "exports": { "./package.json": "./package.json" },
+  "files": ["dist", "schema.json", "README.md", "LICENSE"],
+  "scripts": { "build": "tsdown" },
+  "dependencies": { "@willboot/core": "0.1.0" }
+}

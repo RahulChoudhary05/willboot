@@ -1,0 +1,30 @@
+{
+  "name": "willboot-repo",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "Rahul Choudhary",
+  "workspaces": [
+    "packages/core",
+    "packages/cli"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "npm run build -w @willboot/core && npm run build -w willboot",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "testset": "node testset/run.mjs",
+    "mutate": "node scripts/mutate.mjs",
+    "compare": "node scripts/compare-with-node.mjs",
+    "check": "npm run typecheck && npm run build && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "fast-check": "5.0.1",
+    "tsdown": "0.23.13",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}

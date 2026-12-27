@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "target": "ES2023", "lib": ["ES2023"], "module": "NodeNext", "moduleResolution": "NodeNext",
+    "strict": true, "noUncheckedIndexedAccess": true, "noImplicitOverride": true, "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true, "noUnusedParameters": true, "verbatimModuleSyntax": true, "isolatedModules": true,
+    "allowImportingTsExtensions": true, "noEmit": true, "skipLibCheck": true, "types": ["node"],
+    "paths": { "@willboot/core": ["./packages/core/src/index.ts"] }
+  },
+  "include": ["packages/*/src", "packages/*/test"],
+  "exclude": ["**/fixtures/**"]
+}

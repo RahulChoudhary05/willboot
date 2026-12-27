@@ -1,0 +1,28 @@
+# Publishes with npm trusted publishing, so no npm token is stored anywhere. Before the first run, set this repository,
+# this file and the "npm" environment as the trusted publisher of both packages on npmjs.com.
+name: release
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      # Early versions go out as "next". Launch is a decision, not a default.
+      - run: npm publish -w @willboot/core --tag next
+      - run: npm publish -w willboot --tag next
