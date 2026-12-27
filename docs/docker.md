@@ -9,7 +9,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY . .
-RUN npx --yes willboot@0.1.0 server.js
+RUN npx --yes willboot server.js
 CMD ["node", "server.js"]
 ```
 

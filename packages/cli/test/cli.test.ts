@@ -56,6 +56,18 @@ describe('exit codes', () => {
 });
 
 describe('output', () => {
+  test('the README is the same on GitHub and npm, and its links and options exist', async () => {
+    const root = path.resolve(import.meta.dirname, '../../..');
+    const text = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+    expect(fs.readFileSync(path.join(root, 'packages/cli/README.md'), 'utf8')).toBe(text);
+    const files = [...text.matchAll(/willboot\/blob\/main\/([\w./-]+)/g)].map((m) => m[1] as string);
+    expect(files.length).toBeGreaterThan(3);
+    for (const file of files) expect(fs.existsSync(path.join(root, file)), file).toBe(true);
+    const help = (await willboot(project({}), ['--help'])).out;
+    for (const [command] of text.matchAll(/npx (?:--yes )?willboot [^`\n]*/g)) {
+      for (const [option] of command.slice(command.indexOf('willboot')).matchAll(/--[a-z-]+/g)) expect(help).toContain(option);
+    }
+  });
   test('version and help', async () => {
     expect(await willboot(project({}), ['-v'])).toEqual({ code: 0, out: '0.1.0\n', err: '' });
     expect((await willboot(project({}), ['--help'])).out).toContain('Exit codes');
