@@ -84,7 +84,7 @@ export function conditionsFor(mode: Mode, target: Target): Set<string> {
   return set;
 }
 
-const BUILTINS = new Set(
+export const BUILTINS = new Set(
   (
     '_http_agent _http_client _http_common _http_incoming _http_outgoing _http_server _stream_duplex ' +
     '_stream_passthrough _stream_readable _stream_transform _stream_wrap _stream_writable _tls_common _tls_wrap ' +
@@ -104,8 +104,14 @@ const PREFIX_ONLY: Record<string, (node: string) => boolean> = {
   sqlite: (v) => (v.startsWith('22') ? atLeast(v, 22, 13) : atLeast(v, 23, 4)),
 };
 
+/** Built-ins that Node 26 took out (DEP0125 and DEP0193). */
+export function removedBuiltin(text: string, node: string): boolean {
+  return /^(?:node:)?_stream_(?:duplex|passthrough|readable|transform|wrap|writable)$/.test(text) && atLeast(node, 26);
+}
+
 /** true, false, or 'unknown' for a "node:" name newer than this table. */
 export function builtinStatus(text: string, node: string): boolean | 'unknown' {
+  if (removedBuiltin(text, node)) return false;
   if (!text.startsWith('node:')) return BUILTINS.has(text);
   const name = text.slice(5);
   if (BUILTINS.has(name)) return true;

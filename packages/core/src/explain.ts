@@ -3,7 +3,7 @@ import type { Disk, Package } from './disk.ts';
 import { has, inNodeModules, packageName } from './disk.ts';
 import type { Graded } from './graph.ts';
 import { describeNative, platformOf } from './native.ts';
-import { targetName } from './target.ts';
+import { removedBuiltin, targetName } from './target.ts';
 import type { Cause, Fix, Target } from './types.ts';
 
 /** Only plain npm names go into a suggested command, so a hostile name can't add options or shell code. */
@@ -46,6 +46,14 @@ export function explain(disk: Disk, target: Target, { edge, level }: Graded, ask
   const cause = (kind: Cause['kind'], sure: boolean, text: string): Cause => ({ kind, sure, text });
   const approve = (name: string): Fix =>
     fix(command(`npm approve-scripts ${name}`, name), `Then reinstall. If your npm doesn't know this command, use: npm rebuild ${isSafeName(name) ? name : '<package>'}. ${SCRIPT_RISK}`, 'you');
+
+  if (removedBuiltin(fact.text, target.node) && !fact.loader && failure.where === undefined) {
+    return {
+      title: `${asker} needs the built-in "${fact.text}", which Node ${target.node} doesn't have`,
+      cause: cause('node-too-new', true, `Node 26 removed "${fact.text}"`),
+      fix: fix(null, own ? 'Use the public "node:stream" module instead' : `Update ${asker}, or use Node 24`, own ? 'you' : 'both'),
+    };
+  }
 
   switch (failure.code) {
     case 'WRONG_NATIVE_BINARY': {

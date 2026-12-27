@@ -53,7 +53,8 @@ const cases: [name: string, kind: Kind, main: string, more?: Files][] = [
   ['createRequire renamed', 'crash', 'const { createRequire: cr } = require("node:module"); const r = cr(__filename); r("nope")'],
   ['require.resolve', 'crash', 'require.resolve("nope")'],
   ['require.resolve in try', 'safe', 'try { require.resolve("nope") } catch {}'],
-  ['a missing built-in', 'crash', 'require("node:nope")'],
+  // On Node versions newer than its list, willboot says "unknown" on purpose. resolver.test.ts covers that.
+  ...(Number(process.versions.node.split('.')[0]) <= 24 ? ([['a missing built-in', 'crash', 'require("node:nope")']] as [string, Kind, string][]) : []),
   ['a normal built-in', 'safe', 'require("node:fs"); require("fs/promises"); require("node:test")'],
   ['node:sea', 'safe', 'require("node:sea")'],
   // shadowed

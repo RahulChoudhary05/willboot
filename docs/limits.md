@@ -32,4 +32,5 @@ are found. The projects belong to one person, so they are not independent either
 ## Not measured yet
 
 - 50 apps by other people, and 20 known failures from public issues
-- npm 12, Linux, macOS, Docker, and Node versions other than 24
+- npm 12 and Docker
+- Real projects on Linux and macOS, or on other Node versions. Only the test suite runs there

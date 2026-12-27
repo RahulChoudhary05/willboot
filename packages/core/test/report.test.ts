@@ -28,6 +28,13 @@ describe('advice that people can act on', () => {
     expect(f.fix.actor).toBe(actor);
   });
 
+  test('a built-in that Node 26 removed is not something to install', async () => {
+    const files = app({ 'node_modules/p/index.js': 'require("_stream_transform")' });
+    expect((await checkFiles(files, { target: { node: '24' } })).ready).toBe(true);
+    const f = (await checkFiles(files, { target: { node: '26' } })).findings[0]!;
+    expect(f).toMatchObject({ verdict: 'boot', cause: { kind: 'node-too-new' }, fix: { command: null, text: 'Update p, or use Node 24' } });
+  });
+
   test('a hostile name never gets into a command', async () => {
     for (const name of ['x; rm -rf ~', '--registry=http://evil', '$(id)', '`id`', 'a b', '@x/--y', 'a&calc', '../../etc']) {
       const r = await checkFiles({ 'main.js': `require(${JSON.stringify(name)})` });

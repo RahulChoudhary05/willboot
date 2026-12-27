@@ -135,6 +135,7 @@ export type CauseKind =
   | 'esm-only'
   | 'async-module'
   | 'node-too-old'
+  | 'node-too-new'
   | 'invalid-package';
 
 export interface Cause {
