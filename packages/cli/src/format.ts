@@ -83,7 +83,7 @@ function block(f: Finding, tag: string, o: TextOptions, bold: (s: string) => str
   const lines = [`${tag} ${bold(clean(f.title))}${f.likely ? ' (likely)' : ''}${f.count > 1 ? `, asked for in ${f.count} places` : ''}`];
   const steps = f.path.map(clean);
   const short = !o.verbose && steps.length > 7 ? [...steps.slice(0, 3), `... ${steps.length - 6} more ...`, ...steps.slice(-3)] : steps;
-  lines.push(...wrap([...short, `${clean(f.import)}  ${f.code === 'WRONG_NATIVE_BINARY' ? '(wrong system)' : f.code.startsWith('ERR_REQUIRE') ? "(can't be loaded)" : '(missing)'}`], o.width));
+  lines.push(...wrap([...short, `${clean(f.import)}  ${outcome(f)}`], o.width));
   lines.push(`  Why    ${f.cause.sure ? '' : 'Likely: '}${clean(f.cause.text)}`);
   const shownCommand = f.fix.command ? clean(f.fix.command) : null;
   lines.push(`  Fix    ${shownCommand ?? clean(f.fix.text)}`);
@@ -104,6 +104,13 @@ function wrap(steps: string[], width: number): string[] {
   return [...lines, line];
 }
 
+/** What to write behind the import that fails. */
+function outcome(f: Finding): string {
+  if (f.code === 'WRONG_NATIVE_BINARY') return '(wrong system)';
+  if (f.code === 'EXPORT_NOT_FOUND') return '(name not exported)';
+  return /^(?:ERR_REQUIRE|ERR_UNKNOWN_FILE|ERR_IMPORT_ATTRIBUTE|ERR_UNSUPPORTED_NODE|INVALID_J|NOT_JAVASCRIPT|ESM_IN|COMMONJS_IN)/.test(f.code) ? "(can't be loaded)" : '(missing)';
+}
+
 function reason(r: string): string {
   switch (r) {
     case 'computed':
@@ -114,6 +121,10 @@ function reason(r: string): string {
       return 'file over 5 MB, not read';
     case 'typescript':
       return 'TypeScript file, not read';
+    case 'commonjs-only':
+      return 'uses require in an ES module, perhaps for another system';
+    case 'esm-in-cjs':
+      return 'uses import or export where Node expects CommonJS';
     case 'not-readable':
       return 'not readable as JavaScript';
     default:

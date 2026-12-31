@@ -16,6 +16,8 @@ export interface PackageJson {
   peerDependencies?: Record<string, unknown>;
   peerDependenciesMeta?: Record<string, { optional?: boolean } | undefined>;
   binary?: unknown;
+  /** Read by the package module-alias. */
+  _moduleAliases?: Record<string, unknown>;
   os?: unknown;
   cpu?: unknown;
   libc?: unknown;
@@ -31,7 +33,7 @@ export interface Package {
 export const MAX_SOURCE_BYTES = 5 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 10 * 1024 * 1024;
 const MAPS = [
-  'scripts', 'dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta',
+  'scripts', 'dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', '_moduleAliases',
 ] as const;
 
 /**
@@ -44,6 +46,7 @@ export class Disk {
   #kinds = new Map<string, 0 | 1 | 2>();
   #realDirs = new Map<string, string>();
   #packages = new Map<string, Package | null>();
+  #json = new Map<string, boolean>();
   readonly #networkRoot: string | null;
 
   constructor(cwd: string) {
@@ -179,6 +182,22 @@ export class Disk {
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
     }
+  }
+
+  /** False only when the file was read and is certainly not JSON. */
+  validJson(file: string): boolean {
+    let ok = this.#json.get(file);
+    if (ok === undefined) {
+      const text = this.read(file, MAX_SOURCE_BYTES);
+      ok = true;
+      try {
+        if (text) JSON.parse(text.toString('utf8').replace(/^\uFEFF/, ''));
+      } catch {
+        ok = false;
+      }
+      this.#json.set(file, ok);
+    }
+    return ok;
   }
 
   size(file: string): number {

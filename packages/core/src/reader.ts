@@ -50,6 +50,14 @@ interface Known {
   v: string | number | boolean | null | undefined;
 }
 
+/** A condition around the current code. Whether it is about the environment is worked out only for imports. */
+interface Gate {
+  test: Node;
+  scope: Scope;
+  up: Gate | null;
+  about?: boolean;
+}
+
 interface Context {
   scope: Scope;
   /** Nearest enclosing function, or null while the file itself is loading. */
@@ -66,7 +74,7 @@ interface Context {
   loose: boolean;
   /** Inside a top-level `await`, so the promise is certainly waited for. */
   awaited: boolean;
-  envGated: boolean;
+  gate: Gate | null;
   fallbackOf: number[][] | null;
   /** The current function was passed to this helper. */
   helper: { callee: Node; arg: number; scope: Scope } | null;
@@ -102,6 +110,9 @@ const STRICT_LOADER_NAME =
   /^_*(?:try|optional|lazy|safe|maybe|dynamic|soft)?_*(?:require|import|load)_*(?:optional|peer)?_*(?:module|package|dep|dependency|plugin|optional|peer)?s?$/i;
 const PLAIN_LOAD = /^_*load$/i;
 const SPECIFIER = /^(?:\.{1,2}\/[\w@.~/-]+|(?:@[a-z\d~-][\w.~-]*\/)?[a-z\d~-][\w.~-]*(?:\/[\w.~-]+)*)$/i;
+/** Names that exist in CommonJS files only. */
+const COMMONJS_ONLY = new Set(['require', 'module', 'exports', '__dirname', '__filename']);
+const MODULE_SYNTAX = /^(?:Import|ExportNamed|ExportDefault|ExportAll)Declaration$/;
 const ENV_NAME = /^_*(?:is_?)?(?:dev|prod|test)/i;
 
 const UNDEFINED_IN_NODE = new Set([
@@ -119,15 +130,22 @@ export function readImports(source: string, format: 'esm' | 'cjs' | 'detect', ta
     functions: [],
     reExports: [],
     stars: [],
+    exports: [],
   };
   // Nothing to load and nothing to offer to other files.
-  if (!/require|import|export|await/.test(source)) return facts;
+  if (!/require|import|export|await/.test(source) && !(format === 'esm' && /\bmodule\b|__(?:dir|file)name/.test(source))) return facts;
 
-  const parsed = parseEither(source, format);
-  if (!parsed) return { ...facts, status: 'not-readable' };
+  source = source.replace(/^\uFEFF/, '');
+  let parsed: ReturnType<typeof parseEither>;
+  try {
+    parsed = parseEither(source, format);
+  } catch {
+    return { ...facts, status: 'not-readable' }; // too deep for the parser, which says nothing about the file
+  }
+  if (!parsed) return { ...facts, status: format === 'cjs' && usesModuleSyntax(parseAs(source, 'esm')) ? 'esm-in-cjs' : 'invalid' };
   facts.format = parsed.format;
   try {
-    return new Reader(parsed.ast, facts, target).run();
+    return new Reader(parsed.ast, source, facts, target).run();
   } catch (e) {
     // Extremely deep nesting. The file is reported as unread rather than half read.
     if (e instanceof RangeError) return { ...facts, status: 'not-readable', imports: [], unknown: [] };
@@ -136,35 +154,60 @@ export function readImports(source: string, format: 'esm' | 'cjs' | 'detect', ta
 }
 
 /** Files without any import are not parsed at all, so a start file is checked on its own. */
-export function isJavaScript(source: string): boolean {
-  return parseEither(source, 'detect') !== null;
+export function isJavaScript(source: string, format: 'cjs' | 'detect' = 'detect'): boolean {
+  try {
+    return parseEither(source, format) !== null;
+  } catch {
+    return true; // too deep to tell
+  }
 }
 
 function parseEither(source: string, format: 'esm' | 'cjs' | 'detect'): { ast: Node; format: 'esm' | 'cjs' } | null {
-  const order: ('esm' | 'cjs')[] = format === 'esm' ? ['esm'] : format === 'cjs' ? ['cjs'] : ['cjs', 'esm'];
-  for (const f of order) {
-    try {
-      const ast = parse(source.replace(/^\uFEFF/, ''), {
-        ecmaVersion: 'latest',
-        sourceType: f === 'esm' ? 'module' : 'script',
-        allowReturnOutsideFunction: f === 'cjs',
-        allowHashBang: true,
-        locations: true,
-      });
-      return { ast, format: f };
-    } catch {
-      // try the next format
-    }
+  let esm: Node | null | undefined;
+  if (format === 'detect' && /^[ \t]*(?:import|export)\b/m.test(source)) {
+    // Node tries CommonJS first. A file with import or export statements always fails that, so the attempt is skipped.
+    esm = parseAs(source, 'esm');
+    if (usesModuleSyntax(esm)) return { ast: esm, format: 'esm' };
   }
-  return null;
+  if (format !== 'esm') {
+    const ast = parseAs(source, 'cjs');
+    if (ast) return { ast, format: 'cjs' };
+    if (format === 'cjs') return null;
+  }
+  esm ??= esm === undefined ? parseAs(source, 'esm') : null;
+  return esm ? { ast: esm, format: 'esm' } : null;
+}
+
+function parseAs(source: string, format: 'esm' | 'cjs'): Node | null {
+  try {
+    return parse(source.replace(/^\uFEFF/, ''), {
+      ecmaVersion: 'latest',
+      sourceType: format === 'esm' ? 'module' : 'script',
+      allowReturnOutsideFunction: format === 'cjs',
+      allowHashBang: true,
+    });
+  } catch (e) {
+    // acorn turns a stack overflow into a SyntaxError with this text
+    if (e instanceof SyntaxError && !e.message.startsWith('Not enough stack')) return null;
+    throw e;
+  }
+}
+
+function usesModuleSyntax(ast: Node | null): boolean {
+  return ast !== null && ast.body.some((s: Node) => MODULE_SYNTAX.test(s.type));
 }
 
 class Reader {
   readonly #ast: Node;
+  readonly #source: string;
+  #lineStarts: number[] | null = null;
   readonly #facts: FileFacts;
   readonly #cjs: boolean;
   readonly #target: Pick<Target, 'os' | 'cpu'>;
   readonly #assigned = new Set<string>();
+  /** Names that this file puts on globalThis itself. */
+  readonly #madeGlobal = new Set<string>();
+  readonly #commonjs = new Map<string, ImportFact>();
   readonly #pending: PendingImport[] = [];
   readonly #names: PendingName[] = [];
   readonly #calls = new Map<Node, { guard: Guard; logOnly: boolean }[]>();
@@ -174,8 +217,9 @@ class Reader {
   readonly #exported: { name: string; value: Node; scope: Scope }[] = [];
   #depth = 0;
 
-  constructor(ast: Node, facts: FileFacts, target: Pick<Target, 'os' | 'cpu'>) {
+  constructor(ast: Node, source: string, facts: FileFacts, target: Pick<Target, 'os' | 'cpu'>) {
     this.#ast = ast;
+    this.#source = source;
     this.#facts = facts;
     this.#cjs = facts.format === 'cjs';
     this.#target = target;
@@ -195,13 +239,29 @@ class Reader {
       logOnly: false,
       loose: false,
       awaited: false,
-      envGated: false,
+      gate: null,
       fallbackOf: null,
       helper: null,
     };
     this.#statements(this.#ast.body, ctx);
     this.#settle();
     return this.#facts;
+  }
+
+  /** Line of a node. Asking the parser for every position would make it a lot slower. */
+  #line(n: Node): number {
+    if (!this.#lineStarts) {
+      this.#lineStarts = [0];
+      for (const m of this.#source.matchAll(/\r\n?|[\n\u2028\u2029]/g)) this.#lineStarts.push(m.index + m[0].length);
+    }
+    let low = 0;
+    let high = this.#lineStarts.length;
+    while (high - low > 1) {
+      const middle = (low + high) >> 1;
+      if (this.#lineStarts[middle]! <= n.start) low = middle;
+      else high = middle;
+    }
+    return low + 1;
   }
 
   // --- names ------------------------------------------------------------------------------------------------------
@@ -211,6 +271,9 @@ class Reader {
     while (stack.length) {
       const n = stack.pop();
       if (n.type === 'AssignmentExpression' && n.left.type === 'Identifier') this.#assigned.add(n.left.name);
+      if (n.type === 'AssignmentExpression' && n.left.type === 'MemberExpression' && /^(?:globalThis|global)$/.test(n.left.object.name)) {
+        this.#madeGlobal.add(memberName(n.left) ?? '');
+      }
       if (n.type === 'UpdateExpression' && n.argument.type === 'Identifier') this.#assigned.add(n.argument.name);
       for (const c of children(n)) stack.push(c);
     }
@@ -723,22 +786,29 @@ class Reader {
         this.#hoist(n.body, scope, n.type === 'StaticBlock');
         return this.#statements(n.body, { ...ctx, scope });
       }
-      case 'ImportDeclaration':
-        this.#add(n, String(n.source.value), 'import', 'import', ctx);
-        return;
+      case 'ImportDeclaration': {
+        const fact = this.#add(n, String(n.source.value), 'import', 'import', ctx);
+        const names = n.specifiers
+          .filter((x: Node) => x.type !== 'ImportNamespaceSpecifier')
+          .map((x: Node) => (x.type === 'ImportDefaultSpecifier' ? 'default' : nameOf(x.imported)));
+        return asks(fact, names, n.attributes);
+      }
       case 'ExportAllDeclaration': {
         const text = String(n.source.value);
-        this.#add(n, text, 'export-from', 'import', ctx);
-        if (!n.exported) this.#facts.stars.push({ text, mode: 'import' });
+        asks(this.#add(n, text, 'export-from', 'import', ctx), [], n.attributes);
+        if (n.exported) this.#facts.exports.push(nameOf(n.exported));
+        else this.#facts.stars.push({ text, mode: 'import' });
         return;
       }
       case 'ExportNamedDeclaration':
         return this.#exportNamed(n, ctx);
       case 'ExportDefaultDeclaration':
         this.#exported.push({ name: 'default', value: n.declaration, scope: ctx.scope });
+        this.#facts.exports.push('default');
         return this.#visit(n.declaration, ctx);
       case 'ImportExpression':
-        this.#load(n, n.source, 'dynamic-import', 'import', ctx);
+        this.#load(n, n.source, 'dynamic-import', 'import', ctx, dynamicAttribute(n.options));
+        this.#visit(n.options, { ...ctx, loose: false });
         return this.#visit(n.source, { ...ctx, loose: false });
       case 'AwaitExpression':
         if (!ctx.fn) this.#facts.topLevelAwait ||= !this.#cjs;
@@ -774,8 +844,34 @@ class Reader {
           return this.#function(n.right, ctx, name);
         }
         return this.#visit(n.right, { ...ctx, loose: false, conditional: ctx.conditional || /^(?:&&|\|\||\?\?)=$/.test(n.operator) });
+      case 'VariableDeclaration':
+        if (n.kind === 'await using' && !ctx.fn) this.#facts.topLevelAwait ||= !this.#cjs;
+        for (const d of n.declarations) this.#visit(d, ctx);
+        return;
       case 'VariableDeclarator':
+        if (n.id.type !== 'Identifier') this.#visit(n.id, { ...ctx, loose: false }); // const { a = require("x") } = y
         return this.#visit(n.init, { ...ctx, loose: false });
+      case 'AssignmentPattern':
+        this.#visit(n.left, ctx);
+        return this.#visit(n.right, { ...ctx, loose: false, conditional: true });
+      case 'Identifier':
+        return this.#commonjsGlobal(n, ctx);
+      case 'UnaryExpression':
+        // `typeof require` is safe even where require doesn't exist
+        return n.operator === 'typeof' && n.argument.type === 'Identifier' ? undefined : this.#visit(n.argument, ctx);
+      case 'MemberExpression':
+        this.#visit(n.object, ctx);
+        return n.computed ? this.#visit(n.property, ctx) : undefined;
+      case 'MetaProperty':
+      case 'BreakStatement':
+      case 'ContinueStatement':
+        return;
+      case 'LabeledStatement':
+        return this.#visit(n.body, ctx);
+      case 'ClassDeclaration':
+      case 'ClassExpression':
+        this.#visit(n.superClass, ctx);
+        return this.#visit(n.body, ctx);
       case 'Property':
       case 'MethodDefinition':
         if (n.computed) this.#visit(n.key, ctx);
@@ -794,6 +890,16 @@ class Reader {
     }
   }
 
+  /** `require` in an ES module is a ReferenceError. Kept once per file, at the place where it is most certain. */
+  #commonjsGlobal(n: Node, ctx: Context): void {
+    if (this.#cjs || !COMMONJS_ONLY.has(n.name) || this.#madeGlobal.has(n.name) || ctx.scope.find(n.name)) return;
+    if (ctx.tryNet || ctx.promiseNet) return;
+    const strength = ctx.lazy || ctx.conditional ? 2 : 3;
+    const old = this.#commonjs.get(n.name);
+    if (!old) this.#commonjs.set(n.name, this.#add(n, n.name, 'commonjs-global', 'require', ctx));
+    else if (strength > old.strength) Object.assign(old, { strength, line: this.#line(n) });
+  }
+
   #loop(n: Node, ctx: Context): void {
     if (n.type === 'ForOfStatement' && n.await && !ctx.fn) this.#facts.topLevelAwait = true;
     const scope = new Scope(ctx.scope);
@@ -804,7 +910,12 @@ class Reader {
 
   /** Code that runs only if `test` allows it. */
   #under(test: Node, ctx: Context): Context {
-    return { ...ctx, conditional: true, envGated: ctx.envGated || this.#aboutEnvironment(test, ctx.scope) };
+    return { ...ctx, conditional: true, gate: { test, scope: ctx.scope, up: ctx.gate } };
+  }
+
+  #envGated(gate: Gate | null): boolean {
+    for (let g = gate; g; g = g.up) if ((g.about ??= this.#aboutEnvironment(g.test, g.scope))) return true;
+    return false;
   }
 
   #aboutEnvironment(test: Node, scope: Scope, depth = 0): boolean {
@@ -932,7 +1043,7 @@ class Reader {
     const kind = this.#requireKind(callee, scope);
     if (kind && args.length) {
       if (kind === 'here') this.#load(n, args[0], 'require', 'require', ctx);
-      else this.#facts.unknown.push({ line: n.loc.start.line, reason: 'computed' });
+      else this.#facts.unknown.push({ line: this.#line(n), reason: 'computed' });
       for (const a of args) this.#visit(a, { ...ctx, loose: false });
       return;
     }
@@ -945,7 +1056,7 @@ class Reader {
       } else {
         const base = this.#requireKind(callee.object, scope);
         if (base === 'here' && args.length === 1) this.#load(n, args[0], 'resolve-only', 'require', ctx);
-        else if (base) this.#facts.unknown.push({ line: n.loc.start.line, reason: 'computed' });
+        else if (base) this.#facts.unknown.push({ line: this.#line(n), reason: 'computed' });
       }
     }
 
@@ -1002,6 +1113,7 @@ class Reader {
 
   /** Loaders of native files, child processes and barrel files built by TypeScript. */
   #knownPackages(n: Node, ref: ReExport, ctx: Context): void {
+    if (/^(?:node:)?module$/.test(ref.text) && /^register(?:Hooks)?$/.test(ref.name)) this.#facts.hooks = true;
     const whole = ref.name === '*' || ref.name === 'default';
     if (ref.text === 'bindings' && whole) {
       const a = n.arguments[0];
@@ -1010,11 +1122,11 @@ class Reader {
       const simple = !object || object.length === (named ? 1 : 0);
       const k = object ? (named ? this.#known(named.value, ctx.scope) : { v: 'bindings.node' }) : a ? this.#known(a, ctx.scope) : { v: 'bindings.node' };
       if (simple && typeof k?.v === 'string') this.#add(n, k.v, 'native-loader', 'require', ctx).loader = 'bindings';
-      else this.#facts.unknown.push({ line: n.loc.start.line, reason: 'computed' });
+      else this.#facts.unknown.push({ line: this.#line(n), reason: 'computed' });
     } else if (ref.text === 'node-gyp-build' && whole) {
       const k = this.#known(n.arguments[0], ctx.scope);
       if (typeof k?.v === 'string' && k.v.startsWith(DIR)) this.#add(n, toText(k.v), 'native-loader', 'require', ctx).loader = 'node-gyp-build';
-      else this.#facts.unknown.push({ line: n.loc.start.line, reason: 'computed' });
+      else this.#facts.unknown.push({ line: this.#line(n), reason: 'computed' });
     } else if (ref.name === 'fork' && /^(?:node:)?child_process$/.test(ref.text)) {
       this.#startsFile(n, n.arguments[0], ctx);
     }
@@ -1048,12 +1160,13 @@ class Reader {
         const k = a.type === 'Literal' || a.type === 'TemplateLiteral' || a.type === 'Identifier' ? this.#known(a, scope) : null;
         if (typeof k?.v === 'string' && SPECIFIER.test(k.v)) args.push([i, k.v]);
       });
-      if (args.length) this.#names.push({ callee, scope, args, ctx, line: n.loc.start.line });
+      if (args.length) this.#names.push({ callee, scope, args, ctx, line: this.#line(n) });
     }
   }
 
   #looksLikeLoader(callee: Node): boolean {
     const name = lastName(callee);
+    if (!this.#cjs && callee.type === 'Identifier' && name === 'require') return false; // recorded as a CommonJS global
     return name !== null && STRICT_LOADER_NAME.test(name) && !PLAIN_LOAD.test(name);
   }
 
@@ -1066,7 +1179,7 @@ class Reader {
   }
 
   /** An import whose text still has to be worked out. */
-  #load(n: Node, source: Node, kind: ImportKind, mode: Mode, ctx: Context): void {
+  #load(n: Node, source: Node, kind: ImportKind, mode: Mode, ctx: Context, attribute?: ImportFact['attribute']): void {
     const plain = source?.type === 'Identifier' ? ctx.scope.find(source.name) : null;
     if (plain?.t === 'param') {
       // A helper such as `name => require(name)`. Whoever calls it decides what is loaded.
@@ -1074,17 +1187,19 @@ class Reader {
       this.#fnFact(plain.fn).loads.push([plain.index, guard, mode]);
     }
     const k = this.#known(source, ctx.scope);
-    if (typeof k?.v === 'string' && !k.v.slice(1).includes('\u0001')) this.#add(n, toText(k.v), kind, mode, ctx);
-    else this.#facts.unknown.push({ line: n.loc.start.line, reason: 'computed' });
+    if (typeof k?.v === 'string' && !k.v.slice(1).includes('\u0001')) {
+      const fact = this.#add(n, toText(k.v), kind, mode, ctx);
+      if (attribute) fact.attribute = attribute;
+    } else this.#facts.unknown.push({ line: this.#line(n), reason: 'computed' });
   }
 
   #add(n: Node, text: string, kind: ImportKind, mode: Mode, ctx: Context): ImportFact {
     const promise = kind === 'dynamic-import';
     const net: SafetyNet | null = ctx.promiseNet ? 'promise' : ctx.tryNet && !(promise && ctx.loose) ? 'try' : null;
     const always = !ctx.lazy && !ctx.conditional && !(promise && !ctx.awaited);
-    const fact: ImportFact = { text, kind, mode, line: n.loc.start.line, strength: net ? 1 : always ? 3 : 2 };
+    const fact: ImportFact = { text, kind, mode, line: this.#line(n), strength: net ? 1 : always ? 3 : 2 };
     if (net) fact.net = net;
-    if (ctx.envGated) fact.envGated = true;
+    if (this.#envGated(ctx.gate)) fact.envGated = true;
     if (net === 'promise' && ctx.logOnly) fact.logOnly = true;
     if (ctx.fallbackOf) fact.fallbackOf = ctx.fallbackOf;
     this.#facts.imports.push(fact);
@@ -1097,14 +1212,20 @@ class Reader {
   #exportNamed(n: Node, ctx: Context): void {
     if (n.source) {
       const text = String(n.source.value);
-      this.#add(n, text, 'export-from', 'import', ctx);
+      asks(this.#add(n, text, 'export-from', 'import', ctx), n.specifiers.map((s: Node) => nameOf(s.local)), n.attributes);
       for (const s of n.specifiers) {
+        this.#facts.exports.push(nameOf(s.exported));
         this.#facts.reExports.push([nameOf(s.exported), { text, mode: 'import', name: nameOf(s.local) }]);
       }
       return;
     }
-    for (const s of n.specifiers) this.#exported.push({ name: nameOf(s.exported), value: s.local, scope: ctx.scope });
+    for (const s of n.specifiers) {
+      this.#exported.push({ name: nameOf(s.exported), value: s.local, scope: ctx.scope });
+      this.#facts.exports.push(nameOf(s.exported));
+    }
     const d = n.declaration;
+    if (d?.type === 'VariableDeclaration') for (const v of d.declarations) this.#facts.exports.push(...patternNames(v.id));
+    else if (d?.id) this.#facts.exports.push(d.id.name);
     if (d?.type === 'FunctionDeclaration') this.#exported.push({ name: d.id.name, value: d, scope: ctx.scope });
     if (d?.type === 'VariableDeclaration') {
       for (const v of d.declarations) if (v.id.type === 'Identifier') this.#exported.push({ name: v.id.name, value: v.id, scope: ctx.scope });
@@ -1113,6 +1234,10 @@ class Reader {
   }
 
   #assignment(n: Node, ctx: Context): void {
+    // require.extensions[".css"] = ... and Module._extensions[".css"] = ...
+    if (n.left.type === 'MemberExpression' && n.left.object.type === 'MemberExpression' && /^_?extensions$/.test(memberName(n.left.object) ?? '')) {
+      if (memberName(n.left.object) === '_extensions' || this.#requireKind(n.left.object.object, ctx.scope)) this.#facts.hooks = true;
+    }
     if (!this.#cjs || n.left.type !== 'MemberExpression') return;
     const prop = memberName(n.left);
     const object = n.left.object;
@@ -1218,7 +1343,7 @@ class Reader {
       strength: net ? 1 : ctx.lazy || ctx.conditional ? 2 : 3,
     };
     if (net) fact.net = net;
-    if (ctx.envGated) fact.envGated = true;
+    if (this.#envGated(ctx.gate)) fact.envGated = true;
     if (ctx.fallbackOf) fact.fallbackOf = ctx.fallbackOf;
     this.#facts.imports.push(fact);
     return fact;
@@ -1236,6 +1361,23 @@ function property(ref: ReExport | null, prop: string): ReExport | null {
   if (ref.name === '*' || ref.name === 'default') return { ...ref, name: prop };
   // `import url from "node:url"; url.promises.x` and deeper is not something a helper lookup needs
   return null;
+}
+
+/** What a static import needs from the file it loads. */
+function asks(fact: ImportFact, names: string[], attributes: Node[] | undefined): void {
+  if (names.length) fact.names = [...new Set(names)];
+  if (isJsonType(attributes)) fact.attribute = 'json';
+}
+
+function isJsonType(attributes: Node[] | undefined): boolean {
+  return attributes?.some((a) => a.key && nameOf(a.key) === 'type' && a.value?.value === 'json') ?? false;
+}
+
+/** import("./x.json", { with: { type: "json" } }) */
+function dynamicAttribute(options: Node | null | undefined): ImportFact['attribute'] {
+  if (!options) return undefined;
+  const inner = options.type === 'ObjectExpression' ? options.properties.find((p: Node) => p.key && nameOf(p.key) === 'with')?.value : null;
+  return inner?.type === 'ObjectExpression' && isJsonType(inner.properties) ? 'json' : 'unsure';
 }
 
 function toText(v: string): string {
@@ -1263,14 +1405,16 @@ function isLogCall(n: Node): boolean {
   return n.type === 'CallExpression' && n.callee.type === 'MemberExpression' && n.callee.object.type === 'Identifier' && /^(?:console|log|logger)$/.test(n.callee.object.name);
 }
 
-function* children(n: Node): Generator<Node> {
+function children(n: Node): Node[] {
+  const found: Node[] = [];
   for (const key in n) {
-    if (key === 'type' || key === 'start' || key === 'end' || key === 'loc') continue;
+    if (key === 'type' || key === 'start' || key === 'end') continue;
     const v = n[key];
     if (Array.isArray(v)) {
-      for (const x of v) if (x && typeof x.type === 'string') yield x;
-    } else if (v && typeof v.type === 'string') yield v;
+      for (const x of v) if (x && typeof x.type === 'string') found.push(x);
+    } else if (v && typeof v.type === 'string') found.push(v);
   }
+  return found;
 }
 
 function* patternNames(p: Node): Generator<string> {

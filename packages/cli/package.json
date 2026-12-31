@@ -1,6 +1,6 @@
 {
   "name": "willboot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "It installed. Will it boot? Finds packages that installed fine but will crash your Node.js app.",
   "type": "module",
   "license": "MIT",
@@ -14,5 +14,5 @@
   "exports": { "./package.json": "./package.json" },
   "files": ["dist", "schema.json", "README.md", "LICENSE"],
   "scripts": { "build": "tsdown" },
-  "dependencies": { "@willboot/core": "0.1.0" }
+  "dependencies": { "@willboot/core": "0.2.0" }
 }

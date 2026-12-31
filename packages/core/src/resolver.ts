@@ -110,7 +110,11 @@ export class Resolver {
         }
       }
       if (path.dirname(d) !== d) continue;
-      if (nearest === null) throw new Refusal('MODULE_NOT_FOUND');
+      if (nearest === null) {
+        const aliases = this.#disk.scope(from)?.json._moduleAliases;
+        if (Object.keys(aliases ?? {}).some((a) => text === a || text.startsWith(`${a}/`))) throw new CannotTell('loaded through module-alias');
+        throw new Refusal('MODULE_NOT_FOUND');
+      }
       throw new Refusal('MODULE_NOT_FOUND', path.join(nearest, parts!.subpath === '.' ? 'index.js' : parts!.subpath), nearest);
     }
   }

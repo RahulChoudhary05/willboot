@@ -59,7 +59,7 @@ for (const folder of folders) {
     if (performance.now() > stop) break;
     files++;
     for (const i of graph.facts(file).imports) {
-      if (i.loader || i.via || i.kind === 'worker') continue;
+      if (i.loader || i.via || i.kind === 'worker' || i.kind === 'commonjs-global') continue;
       ask(i.mode, i.text, file);
       const r = resolver.resolve(i.text, file, i.mode);
       if (r.ok === true && !r.builtin) seen.add(r.file);

@@ -10,8 +10,14 @@ import { describeNative, fit, installedFor, missingPlatformPackage, missingPreGy
 import { isJavaScript } from './reader.ts';
 import { Resolver } from './resolver.ts';
 import { completeTarget, targetName, thisMachine } from './target.ts';
-import type { CheckOptions, Finding, Note, Report, Target, Verdict } from './types.ts';
+import type { CheckOptions, ErrorCode, Finding, Note, Report, Target, Verdict } from './types.ts';
 import { UsageError } from './types.ts';
+
+/** Failures about the content of a file. When the app changes how Node loads files, these are only likely. */
+const FORMAT_CODES = new Set<ErrorCode>([
+  'ERR_UNKNOWN_FILE_EXTENSION', 'ERR_IMPORT_ATTRIBUTE_MISSING', 'ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING',
+  'EXPORT_NOT_FOUND', 'INVALID_JSON', 'NOT_JAVASCRIPT', 'ESM_IN_COMMONJS', 'COMMONJS_IN_ESM',
+]);
 
 const ORDER: Record<Verdict, number> = { boot: 0, path: 1, advice: 2, feature: 3 };
 
@@ -35,6 +41,7 @@ export function inspect(options: CheckOptions): CheckResult {
   const cache = new ImportCache(options.cacheDir || null);
   const graph = new Graph({ disk, resolver, target, cache, onFile: options.onFile, skipFiles: options.skipFiles });
   for (const e of entries) {
+    if (graph.facts(e).status === 'esm-in-cjs') throw new UsageError(`${show(e, cwd)} uses import or export, but Node ${target.node} reads it as CommonJS. Set "type": "module" in package.json, or name the file .mjs.`);
     if (graph.facts(e).status !== 'ok' || !isJavaScript(disk.read(e, MAX_SOURCE_BYTES)?.toString('utf8') ?? '')) throw new UsageError(`willboot can't read ${show(e, cwd)}. It must be plain JavaScript under 5 MB. If it contains JSX or TypeScript, build it first and check the result.`);
   }
   const walk = graph.walk(entries);
@@ -152,17 +159,19 @@ class Reporter {
     const owner = this.#disk.owner(from);
     const own = !inNodeModules(from);
     const asker = own ? show(from, this.#cwd) : (owner.json.name ?? path.basename(owner.dir));
+    const code = edge.failure!.code;
+    const guess = code === 'INVALID_JAVASCRIPT' || (this.#walk.hooks && FORMAT_CODES.has(code));
     const { title, cause, fix } = explain(this.#disk, this.#target, g, asker);
     const name = own ? (owner.json.name ?? '(app)') : asker;
     return {
-      id: `${name}|${this.#missingThing(edge, owner.dir)}|${edge.failure!.code}`,
-      verdict: level === 4 ? 'boot' : level === 1 ? 'feature' : owed ? 'path' : 'advice',
-      likely: false,
+      id: `${name}|${this.#missingThing(edge, owner.dir)}|${code}`,
+      verdict: level === 1 ? 'feature' : guess || (level !== 4 && !owed) ? 'advice' : level === 4 ? 'boot' : 'path',
+      likely: guess,
       package: { name, version: owner.json.version ?? null, own },
       import: fact.text,
-      code: edge.failure!.code,
+      code,
       title,
-      proofs: { missing: true, reached: reachedAs(level), owed },
+      proofs: { missing: true, reached: reachedAs(level), owed: guess ? false : owed },
       ...this.#where(edge),
       cause,
       fix,
@@ -173,8 +182,9 @@ class Reporter {
   /** The same file can be written "./a" or "../lib/a", so files are named from the package folder. */
   #missingThing(edge: Edge, dir: string): string {
     const { fact, failure } = edge;
-    if (!fact.text.startsWith('.') || !failure?.where) return fact.text;
-    return `./${path.relative(dir, failure.where).replaceAll('\\', '/')}`;
+    const name = failure?.name === undefined ? '' : `#${failure.name}`;
+    if (!fact.text.startsWith('.') || !failure?.where) return fact.text + name;
+    return `./${path.relative(dir, failure.where).replaceAll('\\', '/')}${name}`;
   }
 
   #where(edge: Edge): Pick<Finding, 'path' | 'start'> {

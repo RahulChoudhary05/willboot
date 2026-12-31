@@ -4,9 +4,9 @@ import type { Disk, Package } from './disk.ts';
 import { MAX_SOURCE_BYTES, has, inNodeModules, packageName } from './disk.ts';
 import type { NativeInfo } from './native.ts';
 import { findWithBindings, findWithNodeGypBuild, fit, readNative } from './native.ts';
-import { catches, readImports } from './reader.ts';
+import { catches, isJavaScript, readImports } from './reader.ts';
 import type { Resolver } from './resolver.ts';
-import { canRequireEsm } from './target.ts';
+import { canDetectModules, canRequireEsm, canStripTypes } from './target.ts';
 import type { FileFacts, FunctionFact, ImportFact, OutsideFunction, Owed, Resolution, Target } from './types.ts';
 
 /**
@@ -22,6 +22,8 @@ export interface Failure {
   where?: string;
   pkgDir?: string;
   native?: NativeInfo;
+  /** The name that the loaded file doesn't export. */
+  name?: string;
 }
 
 export interface Edge {
@@ -54,13 +56,17 @@ export interface Walk {
   unknown: { file: string; line: number; reason: string }[];
   /** Imports that are found, although the package asking for them never declares them. */
   lucky: { from: string; name: string }[];
+  /** Some reached file changes how Node loads files, so answers about file types are less certain. */
+  hooks: boolean;
 }
 
 const SOURCE = /\.(?:js|cjs|mjs)$/i;
 const NO_SOURCE = /\.(?:json|node|wasm|css|scss|less|html|svg|png|jpe?g|gif|txt|md|map|ya?ml|toml|sql|graphql|proto)$/i;
 const TYPESCRIPT = /\.(?:ts|mts|cts|tsx|jsx)$/i;
+/** File types that Node's ES module loader knows, some only with a flag. */
+const ESM_LOADS = /^(?:|\.(?:js|mjs|cjs|json|node|wasm|ts|mts|cts))$/i;
 
-const EMPTY: FileFacts = { status: 'ok', format: 'cjs', topLevelAwait: false, imports: [], unknown: [], functions: [], reExports: [], stars: [] };
+const EMPTY: FileFacts = { status: 'ok', format: 'cjs', topLevelAwait: false, imports: [], unknown: [], functions: [], reExports: [], stars: [], exports: [] };
 
 export class Graph {
   readonly #disk: Disk;
@@ -73,6 +79,7 @@ export class Graph {
   readonly #edges = new Map<string, Edge[]>();
   readonly #waits = new Set<string>();
   readonly #neverWaits = new Set<string>();
+  readonly #exports = new Map<string, Set<string> | null>();
   readonly #unknown = new Map<string, { file: string; line: number; reason: string }>();
 
   constructor(o: { disk: Disk; resolver: Resolver; target: Target; cache: ImportCache; onFile?: ((file: string) => void) | undefined; skipFiles?: string[] | undefined }) {
@@ -114,7 +121,7 @@ export class Graph {
     if (/\.cjs$/i.test(file)) return 'cjs';
     if (!SOURCE.test(file) && path.extname(file) !== '') return 'cjs';
     const type = this.#disk.scope(file)?.json.type;
-    return type === 'module' ? 'esm' : type === 'commonjs' ? 'cjs' : 'detect';
+    return type === 'module' ? 'esm' : type === 'commonjs' || !canDetectModules(this.#target.node) ? 'cjs' : 'detect';
   }
 
   // --- edges ------------------------------------------------------------------------------------------------------
@@ -137,6 +144,14 @@ export class Graph {
   }
 
   #edge(from: string, fact: ImportFact, own: boolean): Edge | null {
+    if (fact.kind === 'commonjs-global') {
+      // Certain at startup. Later it may be code for another system that a bundler left in, so packages get no finding.
+      if (fact.strength !== 3 && !own) {
+        this.#note(from, fact.line, 'commonjs-only');
+        return null;
+      }
+      return { from, fact, level: this.#level(fact, from, own, false), file: null, failure: { code: 'COMMONJS_IN_ESM', where: from } };
+    }
     let base = from;
     let mode = fact.mode;
     let caught = false;
@@ -161,7 +176,9 @@ export class Graph {
       if (r.pkgDir !== undefined) edge.failure.pkgDir = r.pkgDir;
     } else if (!r.builtin && fact.kind !== 'resolve-only') {
       edge.file = r.file;
-      if (r.file.endsWith('.node')) {
+      const unloadable = fact.kind === 'worker' ? null : this.#cannotLoad(r.file, fact, mode);
+      if (unloadable) edge.failure = { where: r.file, ...unloadable };
+      else if (r.file.endsWith('.node')) {
         const native = readNative(r.file);
         const verdict = fit(native, this.#target);
         if (verdict === 'wrong-system' || verdict === 'not-native') edge.failure = { code: 'WRONG_NATIVE_BINARY', where: r.file, native };
@@ -169,7 +186,8 @@ export class Graph {
         const code = this.#cannotRequire(r.file);
         if (code) edge.failure = { code, where: r.file };
       }
-      if (edge.failure) edge.file = null;
+      // With a missing name, Node still looks up everything behind the file first, so the walk goes on.
+      if (edge.failure && edge.failure.code !== 'EXPORT_NOT_FOUND') edge.file = null;
     }
     return edge;
   }
@@ -225,6 +243,63 @@ export class Graph {
     return null;
   }
 
+  /** The file is there. Will Node accept it? */
+  #cannotLoad(file: string, fact: ImportFact, mode: 'require' | 'import'): Pick<Failure, 'code' | 'name'> | null {
+    const { node } = this.#target;
+    const type = path.extname(file);
+    if (type === '.json') {
+      if (mode === 'import' && !fact.attribute) return { code: 'ERR_IMPORT_ATTRIBUTE_MISSING' };
+      if (!this.#disk.validJson(file)) return { code: 'INVALID_JSON' };
+      const name = mode === 'import' ? fact.names?.find((n) => n !== 'default') : undefined;
+      return name === undefined ? null : { code: 'EXPORT_NOT_FOUND', name };
+    }
+    if (mode === 'import' && !ESM_LOADS.test(type)) return { code: 'ERR_UNKNOWN_FILE_EXTENSION' };
+    if (/^\.[mc]?ts$/.test(type)) {
+      if (canStripTypes(node)) return inNodeModules(file) ? { code: 'ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING' } : null;
+      return mode === 'import' ? { code: 'ERR_UNKNOWN_FILE_EXTENSION' } : null;
+    }
+    if (NO_SOURCE.test(file)) {
+      // require() reads every unknown type as JavaScript, so a stylesheet is a syntax error
+      if (mode === 'import' || /^\.(?:node|json)$/i.test(type)) return null;
+      const source = this.#disk.read(file, MAX_SOURCE_BYTES);
+      return source && !isJavaScript(source.toString('utf8'), 'cjs') ? { code: 'NOT_JAVASCRIPT' } : null;
+    }
+    const { status, format } = this.facts(file);
+    if (status === 'esm-in-cjs') return { code: 'ESM_IN_COMMONJS' };
+    // Node 18 and 20 accept `assert { type: "json" }`, which the parser doesn't know
+    if (status === 'invalid' && Number(node.split('.')[0]) >= 22) return { code: 'INVALID_JAVASCRIPT' };
+    if (mode === 'import' && fact.names && status === 'ok' && format === 'esm') {
+      const offered = this.#exportsOf(file);
+      const name = offered && fact.names.find((n) => !offered.has(n));
+      if (name) return { code: 'EXPORT_NOT_FOUND', name };
+    }
+    return null;
+  }
+
+  /** Every name an ES module exports, or null when `export *` leads to something that can't be read exactly. */
+  #exportsOf(file: string): Set<string> | null {
+    let names = this.#exports.get(file);
+    if (names !== undefined) return names;
+    names = new Set(this.facts(file).exports);
+    const seen = new Set([file]);
+    for (const f of seen) {
+      for (const star of this.facts(f).stars) {
+        const r = this.#resolver.resolve(star.text, f, star.mode);
+        const facts = r.ok === true && !r.builtin && !NO_SOURCE.test(r.file) ? this.facts(r.file) : null;
+        if (facts?.status !== 'ok' || facts.format !== 'esm') {
+          this.#exports.set(file, null);
+          return null;
+        }
+        const next = (r as { file: string }).file;
+        if (seen.has(next)) continue;
+        seen.add(next);
+        for (const n of facts.exports) if (n !== 'default') names.add(n);
+      }
+    }
+    this.#exports.set(file, names);
+    return names;
+  }
+
   /** ES modules that `require` can't load: always on older Node, and anywhere with a top-level `await`. */
   #cannotRequire(file: string): 'ERR_REQUIRE_ESM' | 'ERR_REQUIRE_ASYNC_MODULE' | null {
     if (NO_SOURCE.test(file) || this.facts(file).format !== 'esm') return null;
@@ -269,7 +344,8 @@ export class Graph {
           if (edge.level === null || edge.level < level) continue;
           if (edge.failure) {
             if (!graded.has(edge)) graded.set(edge, { edge, level, owed: this.#owed(edge, level) });
-          } else if (edge.file !== null && !reached.has(edge.file)) {
+          }
+          if (edge.file !== null && !reached.has(edge.file)) {
             reached.set(edge.file, level);
             parents.set(edge.file, edge);
             queue.push(edge.file);
@@ -278,7 +354,8 @@ export class Graph {
         }
       }
     }
-    return { reached, parents, graded: [...graded.values()], natives, unknown: this.#collectUnknown(reached), lucky: this.#collectLucky(reached) };
+    const hooks = [...reached].some(([file, level]) => level > 1 && this.facts(file).hooks === true);
+    return { hooks, reached, parents, graded: [...graded.values()], natives, unknown: this.#collectUnknown(reached), lucky: this.#collectLucky(reached) };
   }
 
   /** The third question of the evidence gate: did somebody promise that this would be there? */
@@ -286,6 +363,7 @@ export class Graph {
     if (level === 4) return 'startup';
     if (level === 1) return false;
     const { fact, from } = edge;
+    if (fact.kind === 'commonjs-global') return false;
     const own = !inNodeModules(from);
     if (own) return this.#markedOptional(from, fact) ? false : 'own-code';
     if (fact.loader || /^[./#]/.test(fact.text) || path.isAbsolute(fact.text)) return 'same-package';
@@ -304,7 +382,7 @@ export class Graph {
   #collectUnknown(reached: Map<string, Level>): Walk['unknown'] {
     for (const file of reached.keys()) {
       const facts = this.facts(file);
-      if (facts.status !== 'ok') this.#note(file, 1, facts.status);
+      if (facts.status !== 'ok') this.#note(file, 1, facts.status === 'invalid' ? 'not-readable' : facts.status);
       for (const u of facts.unknown) this.#note(file, u.line, u.reason);
     }
     return [...this.#unknown.values()].filter((u) => reached.has(u.file));

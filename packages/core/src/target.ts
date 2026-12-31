@@ -77,6 +77,19 @@ export function canRequireEsm(node: string): boolean {
   return major >= 23;
 }
 
+/** Runs .ts files by removing the types, without a flag: Node 22.18, 23.6 and later. Never inside node_modules. */
+export function canStripTypes(node: string): boolean {
+  return Number(node.split('.')[0]) === 22 ? atLeast(node, 22, 18) : atLeast(node, 23, 6);
+}
+
+/** Recognises an ES module by its code when package.json has no "type": Node 20.19, 22.7 and everything from 23. */
+export function canDetectModules(node: string): boolean {
+  const major = Number(node.split('.')[0]);
+  if (major === 20) return atLeast(node, 20, 19);
+  if (major === 22) return atLeast(node, 22, 7);
+  return major >= 23;
+}
+
 /** Conditions for `exports` and `imports`, decided by the target and never by the Node running willboot. */
 export function conditionsFor(mode: Mode, target: Target): Set<string> {
   const set = new Set<string>(['node', mode, 'node-addons', 'default', ...target.conditions]);

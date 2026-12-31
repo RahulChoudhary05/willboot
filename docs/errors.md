@@ -28,6 +28,28 @@ Often `x` is in `devDependencies`, which `npm ci --omit=dev` leaves out. Move it
 The package has a list of public paths, and this one isn't on it, often since an update. Import a public path, or pin the
 last version that worked.
 
+### does not provide an export named 'x'
+
+The file exists, but has no export `x`. Common reasons: an update removed or renamed it, or `x` is a TypeScript type and was
+imported without `import type`. The app stops before it runs any code.
+
+### ERR_UNKNOWN_FILE_EXTENSION ".css"
+
+The package is made for a bundler such as Vite or webpack, which accepts stylesheets and pictures. Node does not. Bundle the
+server code, or import a part of the package that has no stylesheet.
+
+### ERR_IMPORT_ATTRIBUTE_MISSING
+
+Write `import data from './data.json' with { type: 'json' }`.
+
+### require is not defined in ES module scope
+
+`package.json` says `"type": "module"`, so `.js` files are ES modules. Use `import`, or name the file `.cjs`.
+
+### Cannot use import statement outside a module
+
+The opposite: Node reads the file as CommonJS. Name it `.mjs`, or set `"type": "module"`.
+
 ### ERR_REQUIRE_ESM and ERR_REQUIRE_ASYNC_MODULE
 
 `require()` can load an ES module from Node 22.12 on, unless that module has an `await` at its top level. Use `import()`,

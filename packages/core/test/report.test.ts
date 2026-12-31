@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, test } from 'vitest';
 import type { Report } from '../src/index.ts';
 import { UsageError, check, compare, inspect, parseBaseline, parseConfig, parseTarget, readImports, resolve, toBaseline } from '../src/index.ts';
+import { startScript } from '../src/entries.ts';
 import type { Files } from './project.ts';
 import { checkFiles, project } from './project.ts';
 
@@ -43,6 +44,54 @@ describe('advice that people can act on', () => {
     const scripted = await checkFiles(app({ 'node_modules/p/package.json': { name: 'p; calc', scripts: { install: 'x' } }, 'node_modules/p/index.js': 'require("./build/x")' }));
     expect(scripted.findings[0]!.fix.command).toBeNull();
     expect(JSON.stringify(scripted.findings[0]!.fix)).not.toContain('calc');
+  });
+});
+
+describe('files that Node refuses', () => {
+  const rows: [string, Files, object][] = [
+    ['a missing name', app({ 'main.js': 'import { x } from "p"', 'node_modules/p/package.json': { name: 'p', type: 'module', exports: './i.js' }, 'node_modules/p/i.js': '' }, { name: 'app', type: 'module' }), { verdict: 'boot', id: 'app|p#x|EXPORT_NOT_FOUND', cause: { kind: 'missing-export' } }],
+    ['late, in a package', app({ 'node_modules/p/index.js': 'exports.a = () => require("./x.css")', 'node_modules/p/x.css': 'a {}' }), { verdict: 'path', code: 'NOT_JAVASCRIPT' }],
+    ['a syntax error is only likely', app({ 'node_modules/p/index.js': 'require("./x")', 'node_modules/p/x.js': 'return <a/>; require("fs")' }), { verdict: 'advice', likely: true, code: 'INVALID_JAVASCRIPT' }],
+    ['with a loader hook it is only likely', app({ 'main.js': 'require("p"); require("./x.css")', 'x.css': 'a {}', 'node_modules/p/index.js': 'require("module").registerHooks({})' }), { verdict: 'advice', likely: true }],
+    ['late CommonJS in an ES module of your own', { 'main.mjs': 'export const f = () => require("fs")' }, { verdict: 'advice', import: 'require' }],
+  ];
+  test.each(rows)('%s', async (_, files, want) => expect((await checkFiles(files)).findings[0]).toMatchObject(want));
+
+  test('a caught require in an ES module is not worth a word', async () => {
+    const r = await checkFiles({ 'main.mjs': 'try { require("fs") } catch {}' });
+    expect(r).toMatchObject({ ready: true, findings: [], unknown: [] });
+  });
+  test('a missing name does not hide what is behind the file', async () => {
+    const r = await checkFiles({ 'main.mjs': 'import { x } from "./a.mjs"', 'a.mjs': 'import "nope"' });
+    expect(r.findings.map((f) => f.code).sort()).toEqual(['ERR_MODULE_NOT_FOUND', 'EXPORT_NOT_FOUND']);
+  });
+  test('the Node version decides', async () => {
+    const files = app({ 'node_modules/p/index.js': 'export default 1' });
+    expect((await checkFiles(files, { target: { node: '22.6.0' } })).findings[0]).toMatchObject({ code: 'ESM_IN_COMMONJS', verdict: 'boot' });
+    expect((await checkFiles(files, { target: { node: '22' } })).ready).toBe(true);
+    const ts: Files = { 'main.mjs': 'import "./a.ts"', 'a.ts': '' };
+    expect((await checkFiles(ts, { target: { node: '22.17.0' } })).findings[0]!.code).toBe('ERR_UNKNOWN_FILE_EXTENSION');
+    expect((await checkFiles(ts, { target: { node: '22.18.0' } })).ready).toBe(true);
+  });
+  test('a start file in the wrong format says what to do', async () => {
+    await expect(checkFiles({ 'main.js': 'import "fs"', 'package.json': { type: 'commonjs' } })).rejects.toThrow(/"type": "module"/);
+  });
+  test('line numbers with every kind of line end', async () => {
+    const r = await checkFiles({ 'main.js': '/* \u2028 */\r\n\r\n// x\rrequire("nope")' });
+    expect(r.findings[0]!.path).toEqual(['main.js:5']);
+  });
+});
+
+describe('the start script', () => {
+  test.each<[string, string[]]>([
+    ['node server.js', ['server.js']], ['NODE_ENV=production node --env-file .env server.js --port 3', ['server.js']], ['cross-env A=1 node --import ./trace.mjs server.js', ['./trace.mjs', 'server.js']],
+    ['node --import=./trace.mjs -r dotenv/config server.js', ['./trace.mjs', 'server.js']], ['node --max-old-space-size=99 .', ['.']], ['node -e 1', []], ['node a.js && node b.js', []], ['pm2 start x.js', []], ['node', []], ['node $FILE', []], ['', []],
+  ])('%s', (script, files) => expect(startScript(script)).toEqual(files));
+  test('is used when main does not exist, and not otherwise', async () => {
+    const files: Files = { 'package.json': { main: 'index.js', scripts: { start: 'node server.js' } }, 'server.js': '' };
+    expect((await check({ cwd: project(files) })).entries).toEqual(['server.js']);
+    expect((await check({ cwd: project({ ...files, 'index.js': '' }) })).entries).toEqual(['index.js']);
+    expect((await check({ cwd: project({ 'package.json': { scripts: { start: 'node server.js' } }, 'server.js': '' }) })).entries).toEqual(['server.js']);
   });
 });
 
@@ -105,7 +154,7 @@ describe('cache', () => {
     expect(fs.readFileSync(s.file, 'utf8')).not.toContain('hunter2');
     expect(fs.readdirSync(s.cacheDir)).toEqual(['imports.json']);
   });
-  test.each(['', '{', 'null', '[]', '{"version":"0.1.0","files":[["a",null],["b",{}],7]}', '{"version":"0.0.1","files":[]}', '{"version":"0.1.0","files":{}}'])('damaged cache: %s', async (text) => {
+  test.each(['', '{', 'null', '[]', '{"version":"0.2.0","files":[["a",null],["b",{}],7]}', '{"version":"0.0.1","files":[]}', '{"version":"0.2.0","files":{}}'])('damaged cache: %s', async (text) => {
     const s = setup();
     const right = JSON.stringify(await s.run());
     fs.writeFileSync(s.file, text);

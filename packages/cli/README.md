@@ -64,6 +64,9 @@ willboot follows that import too, and calls it `PATH`: the app starts, then cras
 - Native files made for another system, such as a Windows file in a Linux image
 - A path that a package no longer exports
 - Your own files that are missing, for example after a Docker `COPY`
+- `import { x }` when the file no longer exports `x`
+- Files that exist but that Node refuses: a `.css` import made for a bundler, JSON without `with { type: "json" }`, broken
+  JSON, TypeScript inside a package, or `require` in an ES module
 
 ## What the results mean
 
@@ -84,7 +87,9 @@ Exit codes: `0` no failure, `1` at least one failure, `2` willboot could not do 
 You need Node 22.12 or newer.
 
 **On your computer.** Run `npx willboot server.js`, or install it with `npm install --save-dev willboot`. Without a file
-name, it uses `main` and `bin` from your `package.json`.
+name, it uses `main` and `bin` from your `package.json`, or a simple start script such as `node server.js`.
+
+Do you start with `node --import ./tracing.js server.js`? Name both files: `npx willboot ./tracing.js server.js`.
 
 **In GitHub Actions.** Put it after the install and the build:
 
@@ -145,6 +150,8 @@ Every ignored finding needs a reason. After the `until` date, it comes back. You
 - It never runs your code or the code of your packages.
 - It never goes online and sends nothing anywhere. Only `npx` goes online, to download willboot.
 - It uses no AI.
+- It starts one other program, `git`, and only for `--diff <branch>`. It reads four environment variables: `PATH` (to find
+  git), `CI`, `NO_COLOR` and `TERM`.
 - It writes a cache in `node_modules/.cache/willboot`, and a baseline file if you ask for one. `--no-cache` turns the
   cache off.
 

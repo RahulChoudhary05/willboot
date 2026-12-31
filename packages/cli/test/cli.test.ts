@@ -69,7 +69,7 @@ describe('output', () => {
     }
   });
   test('version and help', async () => {
-    expect(await willboot(project({}), ['-v'])).toEqual({ code: 0, out: '0.1.0\n', err: '' });
+    expect(await willboot(project({}), ['-v'])).toEqual({ code: 0, out: '0.2.0\n', err: '' });
     expect((await willboot(project({}), ['--help'])).out).toContain('Exit codes');
   });
   test('json is one valid document, the same for every run', async () => {
@@ -81,6 +81,14 @@ describe('output', () => {
   test('github annotations point at your own code', async () => {
     const r = await willboot(project(crash), ['--format', 'github']);
     expect(r.out.split('\n')[0]).toMatch(/^::error file=server\.js,line=1,title=willboot BOOT::p cannot find "tslib"%0APath: /);
+  });
+  test('a missing name and a stylesheet are not called missing files', async () => {
+    const cwd = project({ 'a.mjs': 'import { x } from "./b.mjs"; import "./c.css"', 'b.mjs': 'export const y = 1', 'c.css': '' });
+    const r = await willboot(cwd, ['a.mjs']);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('a.mjs imports "x" from "./b.mjs", which doesn\'t export it');
+    expect(r.out).toContain('./b.mjs  (name not exported)');
+    expect(r.out).toContain("./c.css  (can't be loaded)");
   });
   test('--issue, --quiet, --verbose, --why', async () => {
     expect((await willboot(project(crash), ['--issue'])).out).toContain('- **Import:** `tslib`');
@@ -164,6 +172,7 @@ describe('a hostile package', () => {
     const r = await willboot(cwd, ['--format', 'json']);
     expect(r.code).toBe(0);
     expect(JSON.parse(r.out).unknown.map((u: { file: string; reason: string }) => `${u.file} ${u.reason}`)).toEqual(expect.arrayContaining(['deep.js not-readable', 'huge.js too-large']));
+    expect(JSON.parse(r.out).findings.map((f: { import: string }) => f.import)).not.toContain('./deep'); // unread is not the same as wrong
   });
 
   test('package.json with dangerous keys', async () => {

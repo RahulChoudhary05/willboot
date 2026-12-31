@@ -80,7 +80,7 @@ function isFacts(x: unknown): x is FileFacts {
     (f.format === 'esm' || f.format === 'cjs') &&
     typeof f.topLevelAwait === 'boolean' &&
     Array.isArray(f.imports) &&
-    f.imports.every((i) => i && text(i.text) && text(i.kind) && (i.mode === 'require' || i.mode === 'import') && typeof i.line === 'number' && [1, 2, 3].includes(i.strength)) &&
+    f.imports.every((i) => i && text(i.text) && text(i.kind) && (i.mode === 'require' || i.mode === 'import') && typeof i.line === 'number' && [1, 2, 3].includes(i.strength) && (i.names === undefined || (Array.isArray(i.names) && i.names.every(text)))) &&
     Array.isArray(f.unknown) &&
     f.unknown.every((u) => u && typeof u.line === 'number' && text(u.reason)) &&
     Array.isArray(f.functions) &&
@@ -88,6 +88,8 @@ function isFacts(x: unknown): x is FileFacts {
     Array.isArray(f.reExports) &&
     f.reExports.every((e) => Array.isArray(e) && text(e[0]) && text(e[1]?.text) && text(e[1]?.name)) &&
     Array.isArray(f.stars) &&
-    f.stars.every((s) => s && text(s.text))
+    f.stars.every((s) => s && text(s.text)) &&
+    Array.isArray(f.exports) &&
+    f.exports.every(text)
   );
 }

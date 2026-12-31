@@ -6,7 +6,8 @@ process.stdout.on('error', (e: NodeJS.ErrnoException) => {
 });
 process.exitCode = await main(process.argv.slice(2), {
   cwd: process.cwd(),
-  env: process.env,
+  // Only what is used, so that nobody has to wonder what happens to the rest
+  env: { CI: process.env.CI, NO_COLOR: process.env.NO_COLOR, TERM: process.env.TERM },
   stdout: process.stdout,
   stderr: process.stderr,
 });

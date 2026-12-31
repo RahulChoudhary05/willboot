@@ -23,6 +23,6 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: npm ci --ignore-scripts
       - run: npm run check
-      # Early versions go out as "next". Launch is a decision, not a default.
-      - run: npm publish -w @willboot/core --tag next
-      - run: npm publish -w willboot --tag next
+      # npm made 0.1.0 "latest", so newer versions have to become "latest" too. Core goes first, because the CLI needs it.
+      - run: npm publish -w @willboot/core
+      - run: npm publish -w willboot

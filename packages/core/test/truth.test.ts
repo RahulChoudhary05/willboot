@@ -214,6 +214,66 @@ const packages: typeof cases = [
   ['a file directly in node_modules', 'safe', 'require("single")', { 'node_modules/single.js': '' }],
 ];
 
+/* The file is found, but does Node accept it? */
+const inP = (json: object, files: Files): Files => Object.fromEntries([['node_modules/p/package.json', { name: 'p', version: '1.0.0', ...json }], ...Object.entries(files).map(([k, v]) => [`node_modules/p/${k}`, v])]) as Files;
+const formats: typeof cases = [
+  ['JSON without a type', 'crash', 'import d from "./d.json"', { 'd.json': '{}' }],
+  ['JSON with a type', 'safe', 'import d from "./d.json" with { type: "json" }', { 'd.json': '{}' }],
+  ['a name from JSON', 'crash', 'import { a } from "./d.json" with { type: "json" }', { 'd.json': '{"a":1}' }],
+  ['import() of JSON without a type', 'crash', 'await import("./d.json")', { 'd.json': '{}' }],
+  ['import() of JSON with a type', 'safe', 'await import("./d.json", { with: { type: "json" } })', { 'd.json': '{}' }],
+  ['import() of JSON with computed options', 'safe', 'const o = { with: { type: "json" } }; await import("./d.json", o)', { 'd.json': '{}' }],
+  ['import() of JSON in try', 'safe', 'try { await import("./d.json") } catch {}', { 'd.json': '{}' }],
+  ['a stylesheet', 'crash', 'import "./d.css"', { 'd.css': 'a { color: red }' }],
+  ['a stylesheet in a package', 'crash', 'import "p"', inP({ type: 'module', exports: './i.js' }, { 'i.js': 'import "./s.css"', 's.css': '' })],
+  ['.jsx', 'crash', 'import "./d.jsx"', { 'd.jsx': 'export default 1' }],
+  ['TypeScript in a package', 'crash', 'import "p"', inP({ type: 'module', exports: './i.ts' }, { 'i.ts': 'export default 1' })],
+  ['TypeScript of your own', 'safe', 'import "./d.ts"', { 'd.ts': 'const a: number = 1; export default a' }],
+  ['a file without extension', 'safe', 'import "./d"', { d: 'export default 1' }],
+  ['a name that exists', 'safe', 'import d, { a, b as c, D, E, e1, e2, ns } from "./d.js"; import * as all from "./d.js"', { 'd.js': 'export const a = 1; const b = 2; export { b }; export class D {} export function E() {} export const { e1, x: [e2] } = { e1: 1, x: [2] }; export * as ns from "node:fs"; export default 1' }],
+  ['a name that does not exist', 'crash', 'import { b } from "./d.js"', { 'd.js': 'export const a = 1' }],
+  ['a missing default', 'crash', 'import b from "./d.js"', { 'd.js': 'export const a = 1' }],
+  ['a text as a name', 'safe', 'import { "a-b" as x } from "./d.js"', { 'd.js': 'const a = 1; export { a as "a-b" }' }],
+  ['a missing re-export', 'crash', 'export { b } from "./d.js"', { 'd.js': 'export const a = 1' }],
+  ['a missing name two files deep', 'crash', 'import { b } from "./d.js"', { 'd.js': 'export { b } from "./e.js"', 'e.js': 'export const a = 1' }],
+  ['a name through export *', 'safe', 'import { a } from "./d.js"', { 'd.js': 'export * from "./e.js"', 'e.js': 'export * from "./f.js"', 'f.js': 'export const a = 1' }],
+  ['a missing name through export *', 'crash', 'import { b } from "./d.js"', { 'd.js': 'export * from "./e.js"', 'e.js': 'export const a = 1' }],
+  ['export * leaves out the default', 'crash', 'import b from "./d.js"', { 'd.js': 'export * from "./e.js"', 'e.js': 'export default 1' }],
+  ['export * in a circle', 'safe', 'import { a } from "./d.js"', { 'd.js': 'export * from "./e.js"; export const a = 1', 'e.js': 'export * from "./d.js"' }],
+  ['export * from CommonJS', 'safe', 'import { a } from "./d.js"', { 'd.js': 'export * from "./e.cjs"', 'e.cjs': 'exports.a = 1' }],
+  ['names from CommonJS', 'safe', 'import e, { a } from "./e.cjs"', { 'e.cjs': 'exports.a = 1' }],
+  ['a missing name through import()', 'safe', 'const { b } = await import("./d.js")', { 'd.js': 'export const a = 1' }],
+  ['a missing name in a file that is loaded safely', 'safe', 'try { await import("./d.js") } catch {}', { 'd.js': 'import { b } from "./e.js"', 'e.js': '' }],
+  ['a missing name from a package', 'crash', 'import { b } from "p"', inP({ type: 'module', exports: './i.js' }, { 'i.js': 'export const a = 1' })],
+  ['require', 'crash', 'const fs = require("fs")'],
+  ['module.exports', 'crash', 'module.exports = 1'],
+  ['exports.a', 'crash', 'exports.a = 1'],
+  ['__dirname', 'crash', 'console.log(__dirname)'],
+  ['require in try', 'safe', 'try { require("fs") } catch {}'],
+  ['typeof module', 'safe', 'if (typeof module !== "undefined" && module.exports) module.exports = 1'],
+  ['typeof require in a ternary', 'safe', 'const r = typeof require === "function" ? require : null'],
+  ['own variables with these names', 'safe', 'import module from "node:module"; const require = module.createRequire(import.meta.url), exports = {}, __dirname = "x"; exports.a = require("fs"); module.x; __dirname'],
+  ['these names as properties', 'safe', 'const o = { require: 1, module: 2 }; o.require; o.module; class A { exports = 1; require() {} } module: for (;;) break module'],
+  ['require put on globalThis', 'safe', 'import { createRequire } from "node:module"; globalThis.require = createRequire(import.meta.url); require("fs")'],
+  ['require in a function that is not called', 'safe', 'export const f = () => require("fs")'],
+  ['a default value that is needed', 'safe', 'const { a = 1 } = {}; const f = ({ module = 1 } = {}) => module; f()'],
+];
+
+const commonjs: typeof cases = [
+  ['a stylesheet', 'crash', 'require("./d.css")', { 'd.css': '.a { color: red }' }],
+  ['a picture', 'crash', 'require("p")', inP({}, { 'index.js': 'require("./d.svg")', 'd.svg': '<svg/>' })],
+  ['a stylesheet with a hook', 'ok', 'require.extensions[".css"] = () => {}; require("./d.css")', { 'd.css': '.a { color: red }' }],
+  ['a stylesheet with a hook in a package', 'ok', 'require("p"); require("./d.css")', { ...inP({}, { 'index.js': 'const M = require("module"); M._extensions[".css"] = () => {}' }), 'd.css': '.a { color: red }' }],
+  ['invalid JSON', 'crash', 'require("./d.json")', { 'd.json': '{ a: 1 }' }],
+  ['empty JSON', 'crash', 'require("./d.json")', { 'd.json': '' }],
+  ['JSON with a byte order mark', 'safe', 'require("./d.json")', { 'd.json': '\uFEFF{}' }],
+  ['import in a CommonJS package', 'crash', 'require("p")', inP({ type: 'commonjs' }, { 'index.js': 'import "fs"' })],
+  ['export in .cjs', 'crash', 'require("./d.cjs")', { 'd.cjs': 'export default 1' }],
+  ['await using in a required module', 'crash', 'require("./d.mjs")', { 'd.mjs': 'await using x = null; export {}' }],
+  ['a needed default value', 'crash', 'const { a = require("nope") } = {}'],
+  ['module-alias', 'safe', 'require("module-alias/register"); require("@lib/x")', { 'package.json': { name: 'app', _moduleAliases: { '@lib': './lib' } }, 'lib/x.js': '', 'node_modules/module-alias/register.js': 'const M = require("module"), path = require("path"), old = M._resolveFilename; M._resolveFilename = function (r, ...a) { return old.call(this, r.replace(/^@lib/, path.join(process.cwd(), "lib")), ...a) }' }],
+];
+
 async function judge(kind: Kind, entry: string, files: Files): Promise<void> {
   const dir = project(files);
   const [node, late, report] = await Promise.all([
@@ -239,6 +299,12 @@ describe.concurrent('CommonJS', () => {
 });
 describe.concurrent('ES modules', () => {
   for (const [name, kind, main, more] of esm) test(`${kind}: ${name}`, () => judge(kind, 'main.js', { 'main.js': main, 'package.json': { name: 'app', type: 'module' }, ...more }));
+});
+// What Node accepts differs per version. The rules are compared on versions that load ES modules and types without a flag.
+const [major, minor] = process.versions.node.split('.').map(Number) as [number, number];
+describe.skipIf(major === 22 && minor < 18)('files that exist but cannot be loaded', { concurrent: true }, () => {
+  for (const [name, kind, main, more] of formats) test(`${kind}: ${name}`, () => judge(kind, 'main.js', { 'main.js': main, 'package.json': { name: 'app', type: 'module' }, ...more }));
+  for (const [name, kind, main, more] of commonjs) test(`${kind}, CommonJS: ${name}`, () => judge(kind, 'main.js', { 'main.js': main, 'package.json': { name: 'app' }, ...more }));
 });
 describe.concurrent('packages', () => {
   for (const [name, kind, main, more] of packages) test(`${kind}: ${name}`, () => judge(kind, 'main.js', { 'main.js': main, 'package.json': { name: 'app' }, ...more }));

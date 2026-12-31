@@ -74,6 +74,57 @@ export function explain(disk: Disk, target: Target, { edge, level }: Graded, ask
         fix: scripted ? approve(json.name ?? asker) : fix(null, `Use a version of ${asker} that supports ${targetName(target)}`, 'both'),
       };
     }
+    case 'EXPORT_NOT_FOUND':
+      return {
+        title: `${asker} imports "${failure.name}" from "${fact.text}", which doesn't export it`,
+        cause: cause('missing-export', true, failure.name === 'default' ? 'The file has no default export' : 'Node checks imported names before it runs anything'),
+        fix: inside || own
+          ? fix(null, own ? 'Correct the name. If it is a TypeScript type, use "import type"' : `Pin the last version of ${asker} that worked, and report it`, own ? 'you' : 'both')
+          : fix(null, `Use versions of ${asker} and ${wanted} that fit together. An update may have removed the name`, 'both'),
+      };
+    case 'ERR_IMPORT_ATTRIBUTE_MISSING':
+      return {
+        title: `${asker} imports "${fact.text}" without saying that it is JSON`,
+        cause: cause('wrong-format', true, 'Node loads JSON with import only when the type is written down'),
+        fix: fix(null, own ? 'Add: with { type: "json" }' : `Update ${asker}, or pin the last version that worked`, own ? 'you' : 'both'),
+      };
+    case 'ERR_UNKNOWN_FILE_EXTENSION':
+    case 'NOT_JAVASCRIPT':
+      return {
+        title: `${asker} loads "${fact.text}", a file type that Node can't run`,
+        cause: cause('wrong-format', true, 'Bundlers accept files such as .css and .svg. Node does not'),
+        fix: fix(null, own ? 'Remove the import, or bundle the app before you start it' : `${asker} is made for a bundler. Bundle it, or don't load it in Node`, 'you'),
+      };
+    case 'ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING':
+      return {
+        title: `${asker} loads "${fact.text}", which is TypeScript inside node_modules`,
+        cause: cause('wrong-format', true, 'Node runs TypeScript files of your own, but refuses them in packages'),
+        fix: fix(null, 'The package has to ship JavaScript. Build it first, or use a version that does', 'both'),
+      };
+    case 'INVALID_JSON':
+      return {
+        title: `${asker} can't load "${fact.text}": it is not valid JSON`,
+        cause: cause('wrong-format', true, 'The file is empty, cut off, or contains comments or a trailing comma'),
+        fix: own ? fix(null, 'Correct the file', 'you') : fix('npm ci', `Reinstall. If it stays broken, pin the last version of ${asker} that worked`, 'both'),
+      };
+    case 'INVALID_JAVASCRIPT':
+      return {
+        title: `${asker} loads "${fact.text}", which doesn't look like valid JavaScript`,
+        cause: cause('wrong-format', false, 'It may contain JSX, type annotations, a merge conflict, or syntax that is newer than willboot'),
+        fix: fix(null, own ? 'Build it first, or correct the file. To be sure, run: node --check <file>' : 'To be sure, run node --check on the file. If it fails, pin the last version that worked', own ? 'you' : 'both'),
+      };
+    case 'ESM_IN_COMMONJS':
+      return {
+        title: `${asker} loads "${fact.text}", which uses import or export where Node expects CommonJS`,
+        cause: cause('wrong-format', true, 'The file ends in .cjs, or its package.json does not say "type": "module"'),
+        fix: fix(null, own ? 'Name the file .mjs, or set "type": "module" in package.json' : 'Use a version that ships CommonJS for Node, or report it', own ? 'you' : 'both'),
+      };
+    case 'COMMONJS_IN_ESM':
+      return {
+        title: `${asker} uses ${fact.text} in an ES module, where it doesn't exist`,
+        cause: cause('wrong-format', true, 'require, module, exports, __dirname and __filename exist only in CommonJS files'),
+        fix: fix(null, own ? (/^__/.test(fact.text) ? 'Use import.meta.dirname or import.meta.filename' : 'Use import and export, or name the file .cjs') : `Update ${asker}, or pin the last version that worked`, own ? 'you' : 'both'),
+      };
     case 'ERR_REQUIRE_ESM':
       return {
         title: `${asker} uses require() on "${fact.text}", which is an ES module`,

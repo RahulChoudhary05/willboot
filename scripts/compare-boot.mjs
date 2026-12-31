@@ -13,7 +13,9 @@ import { Resolver } from '../packages/core/src/resolver.ts';
 import { completeTarget } from '../packages/core/src/target.ts';
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { seconds: { type: 'string', default: '45' }, most: { type: 'string', default: '150' } } });
-const LOAD = /^(?:MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|ERR_PACKAGE_IMPORT_NOT_DEFINED|ERR_INVALID_PACKAGE_TARGET|ERR_INVALID_PACKAGE_CONFIG|ERR_UNSUPPORTED_DIR_IMPORT|ERR_UNKNOWN_BUILTIN_MODULE|ERR_REQUIRE_ESM|ERR_REQUIRE_ASYNC_MODULE)$/;
+const LOAD = /^(?:MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|ERR_PACKAGE_IMPORT_NOT_DEFINED|ERR_INVALID_PACKAGE_TARGET|ERR_INVALID_PACKAGE_CONFIG|ERR_UNSUPPORTED_DIR_IMPORT|ERR_UNKNOWN_BUILTIN_MODULE|ERR_REQUIRE_ESM|ERR_REQUIRE_ASYNC_MODULE|ERR_UNKNOWN_FILE_EXTENSION|ERR_IMPORT_ATTRIBUTE_MISSING|ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING)$/;
+// Failures that Node reports without a code
+const LOAD_TEXT = /does not provide an export named|Named export .* not found|in ES module scope|Cannot use import statement|Unexpected token 'export'/;
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'willboot-boot-')));
 const probe = path.join(dir, 'probe.cjs');
 fs.writeFileSync(probe, 'const say=(e)=>{require("fs").writeSync(1,"\\n@@"+JSON.stringify({code:e&&e.code||null,text:String(e&&e.message||e).split("\\n")[0].slice(0,140)})+"\\n");process.reallyExit(0)};process.on("uncaughtException",say);process.on("unhandledRejection",say);try{require(process.argv[2]);setTimeout(()=>say({code:"OK",message:""}),20)}catch(e){say(e)}');
@@ -49,7 +51,7 @@ await Promise.all([1, 2, 3, 4].map(async () => {
     try { mine = inspect({ cwd: j.root, entries: [j.file] }).report; } catch (e) { lines.push(`cannot check ${j.key}: ${e.message}`); continue; }
     const real = await load(j.root, j.file);
     const boot = mine.findings.filter((f) => f.verdict === 'boot');
-    const failed = LOAD.test(real.code ?? '');
+    const failed = LOAD.test(real.code ?? '') || LOAD_TEXT.test(real.text ?? '');
     count.packages++;
     if (!failed && real.code !== 'OK' && !/^ERR_(?:ACCESS|DLOPEN)/.test(real.code)) count.otherError++;
     if (real.code === 'ERR_ACCESS_DENIED' || real.code === 'ERR_DLOPEN_DISABLED') count.otherError++;

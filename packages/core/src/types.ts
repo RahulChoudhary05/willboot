@@ -19,7 +19,9 @@ export type ImportKind =
   | 'require'
   | 'resolve-only'
   | 'worker'
-  | 'native-loader';
+  | 'native-loader'
+  /** `require`, `module` or `__dirname` in an ES module, where they don't exist. */
+  | 'commonjs-global';
 
 /** 3 always runs at load, 2 runs later or under a condition, 1 failure is caught. */
 export type Strength = 3 | 2 | 1;
@@ -54,6 +56,10 @@ export interface ImportFact {
   /** Runs only if at least one import in every group failed. Indexes into the same list. */
   fallbackOf?: number[][];
   loader?: 'bindings' | 'node-gyp-build';
+  /** Names that a static import asks for. Node refuses to start when one doesn't exist. */
+  names?: string[];
+  /** `with { type: "json" }`. 'unsure' when the options are worked out while running. */
+  attribute?: 'json' | 'unsure';
 }
 
 export interface UnknownFact {
@@ -73,7 +79,8 @@ export interface ReExport {
   name: string;
 }
 
-export type ReadStatus = 'ok' | 'too-large' | 'not-readable' | 'typescript';
+/** 'invalid' is not JavaScript as far as the parser knows. 'esm-in-cjs' uses import or export where Node expects CommonJS. */
+export type ReadStatus = 'ok' | 'too-large' | 'not-readable' | 'typescript' | 'invalid' | 'esm-in-cjs';
 
 /** Everything willboot remembers about one file. Never contains source code. */
 export interface FileFacts {
@@ -85,6 +92,10 @@ export interface FileFacts {
   functions: [exported: string, fact: FunctionFact][];
   reExports: [exported: string, from: ReExport][];
   stars: { text: string; mode: Mode }[];
+  /** Names that an ES module exports itself, without those from `export *`. */
+  exports: string[];
+  /** Changes how Node loads files, for example so that require() accepts .css. */
+  hooks?: true;
 }
 
 export type ErrorCode =
@@ -99,6 +110,16 @@ export type ErrorCode =
   | 'ERR_UNKNOWN_BUILTIN_MODULE'
   | 'ERR_REQUIRE_ESM'
   | 'ERR_REQUIRE_ASYNC_MODULE'
+  | 'ERR_UNKNOWN_FILE_EXTENSION'
+  | 'ERR_IMPORT_ATTRIBUTE_MISSING'
+  | 'ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING'
+  // Node reports these as a plain SyntaxError or ReferenceError, without a code
+  | 'EXPORT_NOT_FOUND'
+  | 'INVALID_JSON'
+  | 'INVALID_JAVASCRIPT'
+  | 'NOT_JAVASCRIPT'
+  | 'ESM_IN_COMMONJS'
+  | 'COMMONJS_IN_ESM'
   | 'WRONG_NATIVE_BINARY'
   | 'NATIVE_FILE_MISSING';
 
@@ -136,7 +157,9 @@ export type CauseKind =
   | 'async-module'
   | 'node-too-old'
   | 'node-too-new'
-  | 'invalid-package';
+  | 'invalid-package'
+  | 'missing-export'
+  | 'wrong-format';
 
 export interface Cause {
   kind: CauseKind;
